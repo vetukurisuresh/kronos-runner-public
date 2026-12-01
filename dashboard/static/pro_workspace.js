@@ -808,7 +808,7 @@
   window.addEventListener('resize', () => { flushPaint(); paint(pending); });
 
   function drawCandleContract(chart, series, overlayId, visuals) {
-    if (!chart || !series || !visuals || !Array.isArray(visuals.candles)) return;
+    if (!chart || !series) return;
     const canvas = $(overlayId);
     if (!canvas) return;
     const w = canvas.clientWidth || canvas.parentElement.clientWidth;
@@ -822,6 +822,7 @@
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+    if (!visuals || !Array.isArray(visuals.candles)) return;
     const shown = new Set(((chart.__data || []).slice(-260)).map((r) => Number(r.time)));
     const rows = visuals.candles.filter((r) => !shown.size || shown.has(Number(r.time))).slice(-180);
     if (!rows.length) return;
@@ -865,17 +866,404 @@
     });
   }
 
-  function drawSpot() {
-    try {
-      if (!styleApplied) applyChartStyle();
-      const t = (typeof LIVE !== 'undefined' && LIVE.tick) || pending || {};
-      const cv = t.candle_visuals || {};
-      const tf = (typeof TF !== 'undefined') ? TF : '5m';
-      const v = (cv.spot_by_tf && cv.spot_by_tf[tf]) || cv.spot;
-      if (typeof CHARTS !== 'undefined' && CHARTS.spot && typeof SERIES !== 'undefined') {
-        drawCandleContract(CHARTS.spot, SERIES.spot.candle, 'overlaySpot', v);
+  /* ------------------------------------------------------------------ *
+   * LIVE CHART LAYERS
+   * Session volume profile, demand/supply zones and the 12 projected
+   * KRONOS candles.  Every number is read from the live feed
+   * (/api/chart-intelligence and live-ticks model_projection); when the
+   * feed is absent nothing is painted, so the chart cannot show fake data.
+   * ------------------------------------------------------------------ */
+  const INTEL = { symbol: '', data: null, at: 0, loading: false };
+  const TELUGU = { text: '', el: null };
+  const numOf = (v) => { const x = Number(v); return Number.isFinite(x) ? x : null; };
+  const liveTick = () => { try { return (typeof LIVE !== 'undefined' && LIVE.tick) || null; } catch (_) { return null; } };
+
+  function chartIntel() {
+    let sym = 'NIFTY';
+    try { sym = symbol(); } catch (_) { /* default */ }
+    if (INTEL.symbol !== sym) { INTEL.symbol = sym; INTEL.data = null; INTEL.at = 0; }
+    if (!INTEL.loading && Date.now() - INTEL.at > 1500) {
+      INTEL.loading = true;
+      fetch('/api/chart-intelligence?symbol=' + encodeURIComponent(sym), { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => {
+          const row = j && j.symbol === sym ? j : (j && j.symbols ? j.symbols[sym] : null);
+          if (row) { INTEL.data = row; INTEL.at = Date.now(); drawSpot(); }
+        })
+        .catch(() => { INTEL.at = Date.now(); })
+        .finally(() => { INTEL.loading = false; });
+    }
+    return INTEL.data;
+  }
+
+  function yOf(series, price) {
+    try { const y = series.priceToCoordinate(Number(price)); return y == null ? null : y; } catch (_) { return null; }
+  }
+
+  /* High-volume nodes (acceptance) become demand/supply; a node is a run of
+     contiguous bins at >=1.35x the session mean.  Nothing is invented: the
+     zones are the profile's own bars. */
+  function flowZones(intel) {
+    const bins = (intel && intel.profile_bins) || [];
+    const spot = numOf(intel && intel.spot);
+    if (!bins.length || spot == null) return { demand: [], supply: [] };
+    const vols = bins.map((b) => Number(b.total_vol) || 0);
+    const mean = vols.reduce((a, b) => a + b, 0) / vols.length;
+    if (!(mean > 0)) return { demand: [], supply: [] };
+    const bar = Number(intel.bin_size) || 0;
+    const step = bar > 0 ? bar : Math.abs(Number(bins[0].price) || 1) * 0.002;
+    const groups = [];
+    let run = null;
+    bins.forEach((b) => {
+      const v = Number(b.total_vol) || 0;
+      const price = Number(b.price);
+      if (!Number.isFinite(price) || v < mean * 1.35) { run = null; return; }
+      if (run && Math.abs(price - run.high) <= step * 1.6) {
+        run.high = Math.max(run.high, price);
+        run.vol += v;
+        run.bins += 1;
+      } else {
+        run = { low: price, high: price, vol: v, bins: 1 };
+        groups.push(run);
       }
-    } catch (err) { console.warn('KRONOS hollow-candle paint failed', err); }
+    });
+    const zones = groups.map((g) => {
+      const mid = (g.low + g.high) / 2;
+      return {
+        low: g.low, high: g.high, mid,
+        side: mid < spot ? 'demand' : 'supply',
+        multiple: (g.vol / g.bins) / mean,
+      };
+    });
+    const pick = (side) => zones.filter((z) => z.side === side)
+      .sort((a, b) => b.multiple - a.multiple).slice(0, 2)
+      .sort((a, b) => b.mid - a.mid);
+    return { demand: pick('demand'), supply: pick('supply') };
+  }
+
+  function tag(ctx, text, x, y, color, alignRight) {
+    ctx.save();
+    ctx.font = '700 9px "JetBrains Mono",monospace';
+    const tw = ctx.measureText(text).width + 8;
+    const tx = alignRight ? x - tw : x;
+    ctx.fillStyle = 'rgba(255,255,255,.94)';
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(tx, y - 8, tw, 15, 3); else ctx.rect(tx, y - 8, tw, 15);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.textAlign = 'left';
+    ctx.fillText(text, tx + 4, y + 3);
+    ctx.restore();
+  }
+
+  function drawVolumeProfile(ctx, series, intel, w, h) {
+    const bins = (intel && intel.profile_bins) || [];
+    if (!bins.length) return;
+    const max = bins.reduce((m, b) => Math.max(m, Number(b.total_vol) || 0), 0);
+    if (!(max > 0)) return;
+    const maxW = Math.max(44, Math.min(168, w * 0.20));
+    const val = numOf(intel.val), vah = numOf(intel.vah), poc = numOf(intel.poc);
+    if (val != null && vah != null) {
+      const y1 = yOf(series, val), y2 = yOf(series, vah);
+      if (y1 != null && y2 != null) {
+        ctx.fillStyle = 'rgba(14,116,144,.055)';
+        ctx.fillRect(0, Math.min(y1, y2), w, Math.max(1, Math.abs(y2 - y1)));
+      }
+    }
+    const bar = Number(intel.bin_size) || 0;
+    bins.forEach((b, i) => {
+      const y = yOf(series, b.price);
+      if (y == null || y < -6 || y > h + 6) return;
+      const nextPrice = bins[i + 1] ? Number(bins[i + 1].price) : Number(b.price) + (bar || 1);
+      const yNext = yOf(series, nextPrice);
+      const bh = Math.max(1.2, Math.abs((yNext == null ? y - 3 : yNext) - y) - 0.5);
+      const total = Number(b.total_vol) || 0;
+      const buy = Number(b.buy_vol) || 0;
+      const bw = Math.max(1, (total / max) * maxW);
+      ctx.fillStyle = 'rgba(225,29,72,.30)';
+      ctx.fillRect(0, y - bh / 2, bw, bh);
+      ctx.fillStyle = 'rgba(5,150,105,.55)';
+      ctx.fillRect(0, y - bh / 2, Math.min(bw, (buy / max) * maxW), bh);
+      if (b.is_poc) {
+        ctx.fillStyle = 'rgba(245,158,11,.92)';
+        ctx.fillRect(0, y - bh / 2, bw, bh);
+      }
+    });
+    const lines = [
+      ['POC', poc, 'rgba(245,158,11,.9)'],
+      ['VAH', vah, 'rgba(14,116,144,.75)'],
+      ['VAL', val, 'rgba(14,116,144,.75)'],
+    ];
+    lines.forEach(([label, price, color]) => {
+      if (price == null) return;
+      const y = yOf(series, price);
+      if (y == null || y < 6 || y > h - 4) return;
+      ctx.save();
+      ctx.setLineDash(label === 'POC' ? [] : [5, 4]);
+      ctx.strokeStyle = color; ctx.lineWidth = label === 'POC' ? 1.3 : 1;
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(Math.max(maxW + 18, w * 0.34), y); ctx.stroke();
+      ctx.restore();
+      tag(ctx, label + ' ' + n(price, 2), maxW + 4, y, color, false);
+    });
+    ctx.fillStyle = 'rgba(15,23,42,.55)';
+    ctx.font = '700 9px "JetBrains Mono",monospace';
+    ctx.fillText('VOLUME PROFILE · SESSION', 4, 12);
+  }
+
+  function drawFlowZones(ctx, series, zones, w, h) {
+    const all = [...(zones.supply || []), ...(zones.demand || [])];
+    all.forEach((z) => {
+      const y1 = yOf(series, z.low), y2 = yOf(series, z.high);
+      if (y1 == null || y2 == null) return;
+      const top = Math.min(y1, y2), bh = Math.max(2, Math.abs(y2 - y1));
+      if (top > h || top + bh < 0) return;
+      const demand = z.side === 'demand';
+      ctx.fillStyle = demand ? 'rgba(5,150,105,.10)' : 'rgba(225,29,72,.10)';
+      ctx.fillRect(0, top, w, bh);
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = demand ? 'rgba(5,150,105,.55)' : 'rgba(225,29,72,.55)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(0.5, top + 0.5, w - 1, bh - 1);
+      ctx.restore();
+      const label = (demand ? 'DEMAND ' : 'SUPPLY ') + n(z.low, 0) + '–' + n(z.high, 0) + ' · ' + z.multiple.toFixed(1) + 'x';
+      tag(ctx, label, w - 6, top - 6 < 8 ? top + 10 : top - 6, demand ? '#059669' : '#e11d48', true);
+    });
+  }
+
+  /* The 12 projected candles.  Live priority:
+     1. server cone (per-step OHLC from the predictor's quantiles)
+     2. cloud artifact median candles
+     3. live 12-step median trajectory, whose wicks widen with the model's
+        own p10..p90 spread (sqrt(k/H), the same propagation the cone uses). */
+  function forecastCandles(block) {
+    const f = (block && block.forecast) || {};
+    const cone = f.spot && Array.isArray(f.spot.forecast_candles) ? f.spot.forecast_candles : (Array.isArray(f.forecast_candles) ? f.forecast_candles : null);
+    if (cone && cone.length) {
+      const rows = cone.slice(0, 12).map((r) => ({
+        open: Number(r.open), high: Number(r.high), low: Number(r.low), close: Number(r.close),
+      })).filter((r) => [r.open, r.high, r.low, r.close].every(Number.isFinite));
+      if (rows.length) {
+        return {
+          rows,
+          anchor: numOf(f.spot && f.spot.anchor_price),
+          bullPct: numOf(f.spot && f.spot.probability_pct),
+          up: numOf(f.spot && f.spot.paths_up), total: numOf(f.spot && f.spot.paths_total),
+          source: 'cone',
+        };
+      }
+    }
+    const cloud = Array.isArray(f.median_candles) ? f.median_candles : null;
+    if (cloud && cloud.length) {
+      const rows = cloud.slice(0, 12).map((r) => ({
+        open: Number(r.o != null ? r.o : r.open),
+        high: Number(r.h != null ? r.h : r.high),
+        low: Number(r.l != null ? r.l : r.low),
+        close: Number(r.c != null ? r.c : r.close),
+      })).filter((r) => [r.open, r.high, r.low, r.close].every(Number.isFinite));
+      if (rows.length) return { rows, anchor: null, bullPct: null, up: null, total: null, source: 'cloud' };
+    }
+    const t = liveTick() || {};
+    const mp = t.model_projection || {};
+    const traj = (mp.median_trajectory || []).map(Number).filter(Number.isFinite);
+    if (traj.length < 2) return null;
+    const spot = numOf(t.spot && (t.spot.display != null ? t.spot.display : t.spot.ltp));
+    const p10 = numOf(mp.p10), p50 = numOf(mp.p50), p90 = numOf(mp.p90);
+    const shift = spot != null ? spot - traj[0] : 0;
+    const vals = traj.map((v) => v + shift);
+    const upBand = (p90 != null && p50 != null) ? Math.max(0, p90 - p50) : 0;
+    const dnBand = (p10 != null && p50 != null) ? Math.max(0, p50 - p10) : 0;
+    const nSteps = vals.length;
+    const rows = vals.map((c, i) => {
+      const o = i ? vals[i - 1] : (spot != null ? spot : vals[0]);
+      const share = Math.sqrt((i + 1) / nSteps);
+      return {
+        open: o, close: c,
+        high: Math.max(o, c) + upBand * share,
+        low: Math.min(o, c) - dnBand * share,
+      };
+    });
+    const pathsTotal = numOf(mp.paths_total);
+    const pathsUp = numOf(mp.paths_bullish);
+    return {
+      rows,
+      anchor: traj[0] + shift,
+      bullPct: pathsTotal ? (pathsUp / pathsTotal) * 100 : null,
+      up: pathsUp, total: pathsTotal,
+      source: 'projection',
+    };
+  }
+
+  function drawForecastCandles(ctx, chart, series, block, w, h) {
+    const fc = forecastCandles(block);
+    if (!fc || !fc.rows.length) return;
+    const data = (chart && chart.__data) || [];
+    const last = data[data.length - 1];
+    if (!last) return;
+    let x0 = null;
+    try { x0 = chart.timeScale().timeToCoordinate(last.time); } catch (_) { x0 = null; }
+    if (x0 == null || x0 < -20 || x0 > w) return;
+    let spacing = 7;
+    const prev = data[data.length - 2];
+    if (prev) {
+      try {
+        const xp = chart.timeScale().timeToCoordinate(prev.time);
+        if (xp != null) spacing = Math.max(2, x0 - xp);
+      } catch (_) { /* keep default */ }
+    }
+    const gutter = 58;
+    const right = Math.max(x0 + 24, w - gutter);
+    const bay = right - (x0 + spacing);
+    const rows = fc.rows;
+    const step = Math.max(3, Math.min(spacing, bay / rows.length));
+    // Re-anchor the path to the last real close so the bay starts where price is.
+    const lastClose = Number(last.close);
+    const shift = (fc.anchor != null && Number.isFinite(lastClose)) ? lastClose - fc.anchor : 0;
+    const base = (typeof STYLE !== 'undefined' && STYLE) || { bull: '#10B981', bear: '#F43F5E' };
+    ctx.save();
+    ctx.fillStyle = 'rgba(99,102,241,.045)';
+    ctx.fillRect(x0 + spacing * 0.6, 0, Math.max(0, right - x0), h);
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = 'rgba(15,23,42,.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x0 + spacing * 0.6, 14); ctx.lineTo(x0 + spacing * 0.6, h - 6); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(15,23,42,.55)';
+    ctx.font = '800 8px "JetBrains Mono",monospace';
+    ctx.fillText('NOW', x0 + spacing * 0.6 + 3, 20);
+    const bodyW = Math.max(2.5, Math.min(11, step * 0.6));
+    let prevCloseY = null;
+    rows.forEach((row, i) => {
+      const open = row.open + shift, close = row.close + shift;
+      const high = row.high + shift, low = row.low + shift;
+      const x = x0 + spacing + step * (i + 0.5);
+      const yO = yOf(series, open), yC = yOf(series, close), yH = yOf(series, high), yLow = yOf(series, low);
+      if ([yO, yC, yH, yLow].some((v) => v == null)) return;
+      const bull = close >= open;
+      const color = bull ? base.bull : base.bear;
+      ctx.strokeStyle = color; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(x, yH); ctx.lineTo(x, yLow); ctx.stroke();
+      const top = Math.min(yO, yC), bh = Math.max(1.6, Math.abs(yC - yO));
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.78;
+      ctx.fillRect(x - bodyW / 2, top, bodyW, bh);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = color; ctx.lineWidth = 1;
+      ctx.strokeRect(x - bodyW / 2, top, bodyW, bh);
+      prevCloseY = yC;
+    });
+    if (prevCloseY != null) {
+      ctx.save();
+      ctx.setLineDash([2, 3]);
+      ctx.strokeStyle = 'rgba(99,102,241,.7)';
+      ctx.beginPath(); ctx.moveTo(x0 + spacing, prevCloseY); ctx.lineTo(right, prevCloseY); ctx.stroke();
+      ctx.restore();
+      tag(ctx, 't+12 ' + n(rows[rows.length - 1].close + shift, 2), right, prevCloseY, '#4f46e5', true);
+    }
+    const dir = fc.bullPct == null ? '' : ' · ' + Math.round(fc.bullPct) + '% ↑';
+    ctx.fillStyle = 'rgba(79,70,229,.85)';
+    ctx.font = '800 9px "JetBrains Mono",monospace';
+    ctx.fillText('🔮 KRONOS ' + rows.length + ' CANDLES · PROJECTED' + dir, x0 + spacing + 4, h - 8);
+    ctx.restore();
+  }
+
+  function teluguLines(block) {
+    const intel = INTEL.data;
+    const t = liveTick() || {};
+    const lines = [];
+    if (intel && intel.poc != null) {
+      const bins = intel.profile_bins || [];
+      const buy = bins.reduce((a, b) => a + (Number(b.buy_vol) || 0), 0);
+      const tot = bins.reduce((a, b) => a + (Number(b.total_vol) || 0), 0);
+      const buyPct = tot > 0 ? Math.round((buy / tot) * 100) : null;
+      lines.push('📊 ప్రొఫైల్ · POC ' + n(intel.poc, 0) + ' · VAH ' + n(intel.vah, 0) + ' · VAL ' + n(intel.val, 0)
+        + (buyPct == null ? '' : ' · బైయర్స్ ' + buyPct + '%'));
+    } else {
+      lines.push('📊 ప్రొఫైల్ · డేటా రావడం లేదు (feed waiting)');
+    }
+    const z = flowZones(intel);
+    const band = (rows, tagText) => rows.length
+      ? tagText + ' ' + rows.map((r) => n(r.low, 0) + '–' + n(r.high, 0)).join(' · ')
+      : tagText + ' —';
+    lines.push('🟩 ' + band(z.demand, 'డిమాండ్') + '  |  🟥 ' + band(z.supply, 'సప్లై'));
+    const fc = forecastCandles(block);
+    if (fc) {
+      const last = fc.rows[fc.rows.length - 1].close;
+      const upCount = fc.rows.filter((r) => r.close >= r.open).length;
+      lines.push('🔮 12 క్యాండిల్స్ · ' + upCount + '/' + fc.rows.length + ' పైకి'
+        + (fc.bullPct == null ? '' : ' · ' + Math.round(fc.bullPct) + '% బుల్లిష్')
+        + ' · t+12 ' + n(last, 2));
+    } else {
+      lines.push('🔮 12 క్యాండిల్స్ · మోడల్ ప్రొజెక్షన్ ఇంకా రాలేదు');
+    }
+    const g = gate();
+    const plan = t.plan || {};
+    if (g.allowed && plan.watch_entry) {
+      lines.push('✅ గేట్ పాస్ · ప్లాన్: ఎంట్రీ ' + n(plan.watch_entry, 0) + ' · T1 ' + n(plan.target1, 0)
+        + ' · SL ' + n(plan.stop_loss, 0));
+    } else {
+      lines.push('⏸ ఎంట్రీ లేదు · ' + (g.live ? 'కన్ఫర్మేషన్ కోసం వేచి ఉండండి' : 'లైవ్ డేటా గేట్ బ్లాక్'));
+    }
+    return lines;
+  }
+
+  function paintTelugu(block) {
+    let el = TELUGU.el;
+    if (!el) {
+      const anchor = $('overlaySpot') && $('overlaySpot').closest('.pane');
+      if (!anchor) return;
+      el = document.createElement('div');
+      el.id = 'krTeluguLive';
+      el.setAttribute('aria-live', 'polite');
+      el.style.cssText = 'margin:4px 6px 6px;padding:6px 9px;border-radius:8px;border:1px solid #dbe4f0;'
+        + 'background:#f8fafc;color:#0f172a;font:600 11px/1.55 "Noto Sans Telugu","Inter",system-ui,sans-serif;'
+        + 'display:flex;flex-direction:column;gap:2px;white-space:normal;pointer-events:none';
+      const status = anchor.querySelector('.chart-statusbar');
+      if (status && status.parentNode === anchor) anchor.insertBefore(el, status.nextSibling);
+      else anchor.appendChild(el);
+      TELUGU.el = el;
+    }
+    let text = '';
+    try { text = teluguLines(block).join('\n'); } catch (err) { text = 'తెలుగు అప్‌డేట్ లోడ్ కాలేదు'; }
+    if (text === TELUGU.text) return;
+    TELUGU.text = text;
+    el.textContent = '';
+    text.split('\n').forEach((line) => {
+      const row = document.createElement('span');
+      row.textContent = line;
+      el.appendChild(row);
+    });
+  }
+
+  function paintSpotLayers(block) {
+    if (!styleApplied) applyChartStyle();
+    const t = liveTick() || pending || {};
+    const cv = t.candle_visuals || {};
+    const tf = (typeof TF !== 'undefined') ? TF : '5m';
+    const v = (cv.spot_by_tf && cv.spot_by_tf[tf]) || cv.spot;
+    if (typeof CHARTS === 'undefined' || !CHARTS.spot || typeof SERIES === 'undefined' || !SERIES.spot.candle) return;
+    drawCandleContract(CHARTS.spot, SERIES.spot.candle, 'overlaySpot', v);
+    const canvas = $('overlaySpot');
+    if (!canvas) return;
+    const w = canvas.clientWidth || (canvas.parentElement && canvas.parentElement.clientWidth) || 0;
+    const h = canvas.clientHeight || (canvas.parentElement && canvas.parentElement.clientHeight) || 0;
+    if (w < 60 || h < 60) return;
+    const ctx = canvas.getContext('2d');
+    const dpr = window.devicePixelRatio || 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const intel = chartIntel();
+    if (intel) {
+      drawVolumeProfile(ctx, SERIES.spot.candle, intel, w, h);
+      drawFlowZones(ctx, SERIES.spot.candle, flowZones(intel), w, h);
+    }
+    drawForecastCandles(ctx, CHARTS.spot, SERIES.spot.candle, block, w, h);
+  }
+
+  function drawSpot(block) {
+    try { paintSpotLayers(block); } catch (err) { console.warn('KRONOS live chart layers failed', err); }
+    try { paintTelugu(block); } catch (err) { console.warn('KRONOS Telugu readout failed', err); }
   }
 
   function drawOption() {

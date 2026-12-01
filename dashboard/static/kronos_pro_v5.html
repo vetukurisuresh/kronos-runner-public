@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>KRONOS PRO · V5 Quant Terminal</title>
+<link rel="icon" href="/icon.svg" />
+<script>try{if(localStorage.getItem("kronos.theme")==="light")document.documentElement.dataset.theme="light";}catch(e){}</script>
+<link rel="stylesheet" href="/kronos_pro_v5.css?v=20261130e" />
+</head>
+<body>
+<div id="app">
+
+  <header class="hdr">
+    <div class="brand">
+      <i>KRONOS</i><em>PRO</em><b>V5</b>
+      <small>TBU + HALFTREND OPTIONS DESK · NSE/BSE</small>
+    </div>
+    <nav class="syms" id="syms" role="tablist" aria-label="Index">
+      <button role="tab" data-sym="NIFTY" aria-selected="true">NIFTY</button>
+      <button role="tab" data-sym="BANKNIFTY" aria-selected="false">BANKNIFTY</button>
+      <button role="tab" data-sym="SENSEX" aria-selected="false">SENSEX</button>
+    </nav>
+    <div class="chips">
+      <div class="chip" id="chipMode"><i></i><span>PAPER</span></div>
+      <div class="chip" id="chipSession"><i></i><span>SESSION</span></div>
+      <div class="chip" id="chipCutoff"><i></i><span>CUTOFF</span></div>
+    </div>
+    <div class="pulse" id="pulse">
+      <span class="live"><i></i><b id="pState">CONNECTING</b></span>
+      <span class="meter"><small>TICKS/S</small><b id="pRate">0</b></span>
+      <span class="meter"><small>FEED AGE</small><b id="pAge">—</b></span>
+      <span class="meter"><small>SOCKET</small><b id="pSock">—</b></span>
+      <span class="meter"><small>ROUND TRIP</small><b id="pRtt">—</b></span>
+    </div>
+    <button class="tbtn themebtn" id="themeBtn" aria-pressed="false" title="Switch chart theme">LIGHT</button>
+    <div class="clock"><b id="clock">--:--:--</b><small>IST</small></div>
+  </header>
+
+  <div class="banner" id="feedBanner" hidden>
+    <b>FEED DOWN</b>
+    <span id="feedWhy">no ticks from the Upstox socket</span>
+    <a href="/api/upstox/login" target="_blank" rel="noopener">RE-AUTHENTICATE UPSTOX →</a>
+  </div>
+
+  <section class="kpis">
+    <article class="kpi" id="kpiSpot">
+      <div class="lab"><span>SPOT · <span id="spotSym">NIFTY</span></span><span class="tag" id="spotTag">1m LIVE</span></div>
+      <div class="big"><b id="spotLtp">—</b></div>
+      <div class="daymove">
+        <b id="spotChg">—</b>
+        <span id="spotPct">—</span>
+        <em id="spotPrev">PREV —</em>
+      </div>
+      <div class="sub"><span id="spotOHLC">—</span></div>
+      <canvas class="spark" id="spark" width="240" height="96"></canvas>
+    </article>
+    <article class="kpi opt" id="kpiOpt">
+      <div class="lab"><span>OPTION · <span id="optSym">—</span></span><span class="tag" id="optTag">—</span></div>
+      <div class="big"><b id="optLtp">—</b></div>
+      <div class="daymove">
+        <b id="optPts">—</b>
+        <span id="optPct">—</span>
+        <em id="optDay">DAY —</em>
+      </div>
+      <div class="sub"><span id="optMeta">—</span></div>
+    </article>
+    <article class="kpi brain">
+      <div class="lab"><span>SIGNAL ENGINE</span><span class="tag" id="brainGrade">—</span></div>
+      <div class="big"><b id="brainState">—</b><span id="brainSide" class="pill b">—</span></div>
+      <div class="sub"><span id="brainVerdict">—</span></div>
+      <div class="scorebar"><i id="brainScoreBar" style="width:0%"></i><u style="left:82%"></u></div>
+    </article>
+    <article class="kpi model">
+      <div class="lab"><span>KRONOS TRIO</span><span class="tag" id="modelCount">0 / 3</span></div>
+      <div class="big"><b id="modelPct">—</b><span id="modelDir" class="pill a">WAITING</span></div>
+      <div class="sub"><span id="modelWhy">model inference pending</span></div>
+    </article>
+  </section>
+
+  <main class="main">
+    <section class="col left">
+      <article class="card">
+        <header><h3><i></i>SIGNAL ENGINE</h3><span class="pill" id="sigPill">WAIT</span></header>
+        <div class="body">
+          <div class="verdict">
+            <div><div class="v" id="sigVerdict">—</div><div class="g" id="sigBasis">—</div></div>
+            <div style="margin-left:auto;text-align:right">
+              <div class="g">SCORE</div>
+              <div class="v" id="sigScore" style="font-size:18px">0</div>
+            </div>
+          </div>
+          <div class="kv"><span>Structure / option</span><b id="sigBreak">—</b></div>
+          <div class="kv"><span>Tier gate</span><b id="sigTier">—</b></div>
+          <div class="kv"><span>Dual gate</span><b id="sigDual">—</b></div>
+          <div class="kv"><span>IV shield</span><b id="sigIv">—</b></div>
+          <div class="kv"><span>Prediction</span><b id="sigPred">—</b></div>
+          <div class="blockers" id="sigBlockers"></div>
+        </div>
+      </article>
+
+      <article class="card grow">
+        <header><h3><i style="background:var(--vi);box-shadow:0 0 8px var(--vi)"></i>ZERO-LAG CONFLUENCE</h3><span class="pill" id="zlTier">WAIT</span></header>
+        <div class="body">
+          <div class="kv"><span>Agreement</span><b id="zlAgree">—</b></div>
+          <div class="bbar" style="height:5px"><i class="b" id="zlBull" style="width:50%"></i><i class="s" id="zlBear" style="width:50%"></i></div>
+          <div class="kv"><span>Early trigger</span><b id="zlEarly">—</b></div>
+          <div class="rows" id="zlRows"></div>
+        </div>
+      </article>
+    </section>
+
+    <section class="col mid">
+      <article class="card grow" id="spotCard">
+        <div class="toolbar">
+          <div class="tabs" id="tfTabs" role="tablist">
+            <button data-tf="1m" role="tab" aria-selected="false">1m</button>
+            <button data-tf="5m" role="tab" aria-selected="true">5m</button>
+            <button data-tf="15m" role="tab" aria-selected="false">15m</button>
+          </div>
+          <button class="tbtn" id="ovVwap" aria-pressed="true">VWAP</button>
+          <button class="tbtn" id="ovEma" aria-pressed="true">EMA</button>
+          <button class="tbtn" id="ovProfile" aria-pressed="true">VP</button>
+          <button class="tbtn" id="ovLevels" aria-pressed="true">LEVELS</button>
+          <button class="tbtn" id="ovPlan" aria-pressed="true">PLAN</button>
+          <button class="tbtn" id="ovForecast" aria-pressed="true">FORECAST</button>
+          <div class="spacer"></div>
+          <button class="tbtn" id="zoomIn">＋</button>
+          <button class="tbtn" id="zoomOut">－</button>
+          <button class="tbtn" id="zoomFit">FIT</button>
+          <button class="tbtn" id="spotExpand" title="Full-window chart (ESC to exit)">⛶ FULL</button>
+          <span class="pill" id="fcChip">FC —</span>
+        </div>
+        <div class="indstrip" id="indStrip"></div>
+        <div class="chartwrap" id="spotWrap">
+          <canvas class="chart" id="spotChart"></canvas>
+          <div class="legend" id="spotLegend"></div>
+          <div class="ohlc" id="spotOHLCBox"></div>
+          <div class="badge-empty" id="spotEmpty" style="display:none"></div>
+          <div class="chart-hint">WHEEL ZOOM · DRAG PAN · DOUBLE-CLICK FIT</div>
+        </div>
+      </article>
+
+      <article class="card" style="flex:0 0 auto">
+        <header>
+          <h3><i style="background:var(--vi);box-shadow:0 0 8px var(--vi)"></i>OPTION TAPE · <span id="optTitle">—</span></h3>
+          <span class="pill" id="optModePill">—</span>
+        </header>
+        <div class="body" style="padding-bottom:0">
+          <div class="opthead">
+            <span class="optname" id="optName">—</span>
+            <div class="optmeta">
+              <span>Δ <b id="optDelta">—</b></span>
+              <span>IV <b id="optIv">—</b></span>
+              <span>SPREAD <b id="optSpread">—</b></span>
+              <span>QTY <b id="optQty">—</b></span>
+              <span>PNL <b id="optPnl">—</b></span>
+              <span>BAR <b id="optCountdown">—</b></span>
+            </div>
+          </div>
+        </div>
+        <div class="chartwrap" id="optWrap">
+          <canvas class="chart" id="optChart"></canvas>
+          <div class="legend" id="optLegend"></div>
+          <div class="ohlc" id="optOHLCBox"></div>
+          <div class="badge-empty" id="optEmpty" style="display:none"></div>
+        </div>
+        <div class="planstrip" id="optPlan"></div>
+      </article>
+    </section>
+
+    <section class="col right">
+      <article class="card desk" id="deskCard">
+        <header>
+          <h3><i style="background:var(--am);box-shadow:0 0 8px var(--am)"></i>2-INDICATOR DESK · TBU + HALFTREND</h3>
+          <span class="pill" id="deskPill">—</span>
+        </header>
+        <div class="body">
+          <div class="dhead">
+            <div class="gauge"><b id="deskScore">0</b><small>CONFIRM %</small></div>
+            <div class="dwhy" id="deskWhy">waiting for the closed 5m tape</div>
+          </div>
+          <div class="scorebar deskbar"><i id="deskPctBar" style="width:0%"></i><u style="left:70%"></u></div>
+          <div class="dtrig" id="deskTrigger"><span class="dot"></span><b>TRIGGER</b><em>waiting for the tape</em></div>
+          <div class="conf2" id="conf2"></div>
+          <div class="seg" id="deskFilter">
+            <button data-v="AUTO" aria-pressed="true">AUTO</button>
+            <button data-v="CE">CE ONLY</button>
+            <button data-v="PE">PE ONLY</button>
+          </div>
+          <div class="dplan" id="dplan"></div>
+          <div class="journey" id="journey"></div>
+          <div class="dbook">
+            <div><small>TODAY · PAPER</small><b id="deskStats">0 trades · ₹0</b></div>
+            <button class="tbtn" id="invoiceBtn" disabled>INVOICE</button>
+          </div>
+          <div class="dtrades" id="deskTrades"></div>
+        </div>
+      </article>
+
+      <article class="card">
+        <header><h3><i style="background:var(--bl);box-shadow:0 0 8px var(--bl)"></i>KRONOS TRIO · LIVE</h3><span class="pill" id="auditPill">—</span></header>
+        <div class="body">
+          <div class="kv"><span>Decision</span><b id="auditDecision" style="font-size:10px;max-width:70%;text-align:right">—</b></div>
+          <div class="mpick" id="modelPick"></div>
+          <div class="mdone">
+            <button class="tbtn" id="modelDone">DONE</button>
+            <button class="tbtn" id="modelShow" hidden>DETAIL</button>
+            <small id="modelPickNote">no model selected · tap a model, then DONE</small>
+          </div>
+          <div class="mdir" id="modelDirBoard" hidden></div>
+          <div id="models" class="rows"></div>
+          <div class="sanit" id="sanit"></div>
+        </div>
+      </article>
+
+      <article class="card">
+        <header><h3><i style="background:var(--am);box-shadow:0 0 8px var(--am)"></i>OPTION PLAN</h3><span class="pill" id="planPill">—</span></header>
+        <div class="body">
+          <div class="kv"><span>Contract</span><b id="planContract">—</b></div>
+          <div class="kv"><span>Entry → Live</span><b id="planLive">—</b></div>
+          <div class="kv"><span>Risk / Outlay</span><b id="planRisk">—</b></div>
+          <div class="kv"><span>Rail</span><b id="planRail">—</b></div>
+          <div class="rows" id="stages"></div>
+          <div class="why mut" id="planNote" style="font-size:9px"></div>
+        </div>
+      </article>
+
+      <article class="card">
+        <header><h3><i style="background:var(--up);box-shadow:0 0 8px var(--up)"></i>PAPER BOOK</h3><span class="pill g" id="bookMode">PAPER</span></header>
+        <div class="body">
+          <div class="kv"><span>Capital</span><b id="bookCap">₹1,00,000</b></div>
+          <div class="kv"><span>Realised today</span><b id="bookReal">₹0</b></div>
+          <div class="kv"><span>Trades today</span><b id="bookTrades">0</b></div>
+          <div class="kv"><span>Open trade</span><b id="bookOpen">FLAT</b></div>
+          <div class="kv"><span>Daily lock</span><b id="bookLock">OFF</b></div>
+          <div class="kv"><span>Entry window</span><b id="bookWindow">—</b></div>
+        </div>
+      </article>
+
+      <article class="card">
+        <header><h3><i style="background:var(--cy);box-shadow:0 0 8px var(--cy)"></i>MARKET STRUCTURE</h3><span class="pill b" id="structAtPill">VP</span></header>
+        <div class="body">
+          <div class="kv"><span>POC / VAH / VAL</span><b id="structProfile">—</b></div>
+          <div class="kv"><span>Value area</span><b id="structVA">—</b></div>
+          <div class="kv"><span>Flip ↑ / ↓</span><b id="structFlip">—</b></div>
+          <div class="kv"><span>VWAP / EMA21</span><b id="structVwap">—</b></div>
+          <div class="kv"><span>RSI / HT trend</span><b id="structRsi">—</b></div>
+          <div class="kv"><span>OR high / low</span><b id="structOr">—</b></div>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <footer class="log">
+    <span class="dim">FEED</span>
+    <div class="stream" id="logStream"></div>
+    <div class="integ" id="integrity"></div>
+  </footer>
+</div>
+
+<div class="modal" id="invModal" hidden>
+  <div class="sheet" id="invSheet"></div>
+</div>
+
+<script src="/kronos_pro_v5.js?v=20261130e"></script>
+</body>
+</html>

@@ -15,6 +15,13 @@
     return Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }));
   }
   function resolveEdgeBase() {
+    // Served from the permanent Mumbai origin (or a local dev box): the page is
+    // already the edge, so never depend on Firebase being in sync.
+    if (/(^|\.)sslip\.io$|^localhost$|^127\.0\.0\.1$/i.test(location.hostname)) {
+      cachedEdgeBase = location.origin;
+      window.KRONOS_EDGE_URL = cachedEdgeBase;
+      return Promise.resolve(cachedEdgeBase);
+    }
     if (cachedEdgeBase) return Promise.resolve(cachedEdgeBase);
     if (resolvingPromise) return resolvingPromise;
     resolvingPromise = origFetch(FIREBASE_STREAM_URL, { cache: "no-store" })
@@ -1313,6 +1320,7 @@ body.tl-open{overflow:hidden!important}
   <button id="pro-nav-toggle" class="icon-btn pro-menu" title="Collapse or expand navigation" aria-label="Collapse or expand navigation" aria-controls="proSidebar" aria-expanded="true">☰</button>
   <div class="brand pro-brand">KRONOS<small>QUANT DESK</small></div>
   <button type="button" id="ccTopOpen" class="cc-top-pill" title="Open the unified AI Command Center" aria-controls="commandCenterWindow" aria-expanded="false">🧠 <span>AI Command</span></button>
+  <a href="/" class="cc-top-pill" title="Open the KRONOS PRO terminal" style="text-decoration:none">⚡ <span>PRO Terminal</span></a>
   <div class="pro-tickers" aria-label="Index tickers">
     <div class="pro-ticker" id="proNiftyTicker"><span>NIFTY 50</span><b id="bigSpot">—</b><em id="bigSpotDelta">—</em></div>
     <div class="pro-ticker" id="proBankTicker"><span>BANKNIFTY</span><b id="proBankLtp">—</b><em id="proBankDelta">—</em></div>
@@ -1337,6 +1345,7 @@ body.tl-open{overflow:hidden!important}
   <div class="pro-head-right">
     <button type="button" id="proConnPill" class="pro-conn offline" data-pro-modal="health">🔴 Offline · Blocked</button>
     <span class="badge red cutoff-badge" id="cutoffBadge" title="🛑 3:00 PM ORDER CUTOFF ACTIVE — Today's Net P&L Locked" hidden></span>
+    <span class="badge yellow cutoff-badge" id="flowBadge" title="Institutional flow engine" hidden></span>
     <div class="trade-mode pro-mode" id="tradeModeDock" data-mode="PAPER">
       <button class="mode-btn active" id="paperModeBtn" type="button">PAPER</button>
       <button class="mode-btn real" id="realModeBtn" type="button">REAL</button>
@@ -2634,7 +2643,7 @@ function timeX(chart, time, fallback){
 }
 
 function drawSpotOverlay(block, data){
-  if(window.kronosPro && window.kronosPro.drawSpot){ window.kronosPro.drawSpot(); return; }
+  if(window.kronosPro && window.kronosPro.drawSpot){ window.kronosPro.drawSpot(block); return; }
   const layer=overlayContext('overlaySpot');
   if(!layer || !SERIES.spot.candle) return;
   const {ctx,w,h}=layer;
@@ -3029,8 +3038,13 @@ function paintBadge(){
 
 function paintHud(){
   const hud = (LIVE.hud && typeof LIVE.hud === 'object') ? LIVE.hud : {};
+  // The top strip reads the unified ledger and nothing else.  ``hud`` is the
+  // server's stamp of that same ledger; the tick's raw block is the fallback
+  // for one frame before the stamp arrives.  No other counter is consulted.
+  const uni = (hud.unified_pnl && hud.unified_pnl.ok) ? hud.unified_pnl
+            : (((LIVE.tick || {}).unified_pnl || {}).ok ? LIVE.tick.unified_pnl : null);
   const start = Number(hud.starting_capital != null ? hud.starting_capital : 100000);
-  const realized = Number(hud.realized_today || 0);
+  const realized = Number(uni ? (uni.net_pnl || 0) : (hud.realized_today || 0));
   const capital = Number(hud.capital != null ? hud.capital : start + realized);
   const cap = $('#hudCapital'), r = $('#hudRealized'), t = $('#hudTrades');
   const vaultEl = $('#hudVault'), vault = Number(hud.profit_vault||0);
@@ -3045,7 +3059,7 @@ function paintHud(){
       (realized > 0 ? ' 🟢' : realized < 0 ? ' 🔴' : '');
     r.className = realized >= 0 ? 'good' : 'bad';
   }
-  if(t) t.textContent = String(Number(hud.trades_today || 0));
+  if(t) t.textContent = String(Number(uni ? (uni.trades_total || 0) : (hud.trades_today || 0)));
   if(typeof ledgerLiveTick === 'function') ledgerLiveTick();
 }
 
@@ -4300,10 +4314,32 @@ function applyFastDelta(d){
   queueTick(merged);
 }
 
+function paintFlowBadge(t){
+  const badge = document.getElementById('flowBadge');
+  if(!badge) return;
+  const f = (t && t.institutional_flow) || {};
+  if(f.confluence_score === null || f.confluence_score === undefined){ badge.hidden = true; return; }
+  const score = Math.round(Number(f.confluence_score) || 0);
+  const side = String(f.confluence_side || 'NEUTRAL');
+  const gex = String(f.gex_regime || '').replace('_GEX','');
+  badge.hidden = false;
+  badge.textContent = `⚡ FLOW ${score} ${side} · ${gex}`;
+  badge.title = [
+    `Mode ${f.mode || 'ENFORCE'} · Confluence ${score}/100 (${side})`,
+    `Context ${f.auction_context || '—'} · ${f.poc_chop_trap ? 'POC CHOP TRAP' : 'clean auction'}`,
+    `POC ${f.poc ?? '—'} · VAH ${f.vah ?? '—'} · VAL ${f.val ?? '—'}`,
+    `Call wall ${f.call_wall ?? '—'} · Put wall ${f.put_wall ?? '—'} · Flip ${f.zero_gamma_flip ?? '—'}`,
+    `OFI z ${f.ofi_zscore ?? '—'} · Absorption ${f.absorption_index ?? '—'} · SmartOI ${f.smart_oi_score ?? '—'}`,
+    `Degraded ${(f.degraded_modules || []).join(', ') || 'none'}`
+  ].join('\n');
+  badge.className = 'badge ' + (score >= 78 ? 'green' : score >= 65 ? 'yellow' : 'red') + ' cutoff-badge';
+}
+
 function applyTick(t){
   if(!t) return;
   LIVE.tick = t;
   const pro = window.kronosPro;
+  paintFlowBadge(t);
   if(!pro || pro.shouldRender('full')) renderFullSpectrum();
   paintFeedIntegrity();
   if(t.hud && typeof t.hud === 'object') LIVE.hud = t.hud;
@@ -5179,9 +5215,9 @@ setInterval(()=>{
 </script>
 <script src="model_audit.js"></script>
 <script src="quorum_desk.js"></script>
-<script src="pro_workspace.js"></script>
+<script src="pro_workspace.js?v=20261120a"></script>
 <script src="desk_flow.js"></script>
-<script src="desk_flow_v2.js?v=20261113k"></script>
+<script src="desk_flow_v2.js?v=20261113l"></script>
 <script src="pro_enterprise.js"></script>
 <script src="command_center.js"></script>
 <script>
