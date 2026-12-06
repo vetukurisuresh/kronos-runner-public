@@ -925,7 +925,8 @@
     return { bars: [], mode: "SYNC", side: want, contract: "", plan: {}, lines: [], source: "" };
   }
   function liveOptionBars() {
-    return optLiveBars;
+    /* One forming candle is not a tape: it must not claim LIVE on its own. */
+    return optLiveBars.length >= 5 ? optLiveBars : [];
   }
 
   function paintOptionWindow(force) {
@@ -937,7 +938,25 @@
     cls("optWinSide", "pill " + (want === "CE" ? "g" : want === "PE" ? "r" : "b"));
     txt("optWinMode", src.mode + (src.mode === "LIVE" ? " \u00b7 BROKER PRINT" : src.mode === "REPLAY" ? " \u00b7 CACHED TAPE" : ""));
     cls("optWinMode", "pill " + (src.mode === "LIVE" ? "g" : src.mode === "REPLAY" ? "a" : "b"));
-    txt("optWinTitle", (src.contract || (S.symbol + " " + (want || "—"))) + " \u00b7 " + S.tf);
+    if (!want && !src.contract && !src.bars.length) {
+      txt("optWinTitle", "NO ACTIVE SIDE \u00b7 " + S.symbol);
+      txt("optWinMode", "WAITING");
+      cls("optWinMode", "pill b");
+      txt("optWinSide", "\u2014");
+      cls("optWinSide", "pill b");
+      html("optWinMeta", "no confirmed bias yet \u2014 the window opens on the desk's own side only");
+      var cv0 = $("#optChart"), empty0 = $("#optEmpty");
+      if (empty0) {
+        empty0.style.display = "block";
+        empty0.innerHTML = "WAITING FOR A CONFIRMED SIDE<br><span class='dim'>no contract is fabricated while the desk is flat</span>";
+      }
+      if (cv0) { var f0 = fit(cv0); f0.ctx.clearRect(0, 0, f0.w, f0.h); }
+      S.axisTags.opt = [];
+      paintTsl(null);
+      txt("optWinFoot", "the window never replays the opposite side of the bias");
+      return;
+    }
+    txt("optWinTitle", (src.contract || (S.symbol + " " + (want || "\u2014"))) + " \u00b7 " + S.tf);
     var plan = src.plan || {};
     var meta = [];
     meta.push("STRIKE " + (plan.strike ? num(plan.strike, 0) : "—"));
@@ -1403,7 +1422,12 @@
   var loaders = [];
   function tvQuery() {
     var q = "/api/kronos/tv?symbol=" + S.symbol + "&tf=" + S.tf;
-    if (S.indSettings) q += "&settings=" + encodeURIComponent(JSON.stringify(S.indSettings));
+    /* Only a user-chosen layout is sent.  A default payload would open a
+       second cache key and force a cold thirty-path build, which then blocks
+       the desk call behind the same cold lock (2026-12-06). */
+    if (S.indCustom && S.indSettings) {
+      q += "&settings=" + encodeURIComponent(JSON.stringify(S.indSettings));
+    }
     return q;
   }
   function startLoaders() {
@@ -1743,12 +1767,14 @@
       $$("#indList select[data-rank]").forEach(function (el) { order[el.getAttribute("data-rank")] = Number(el.value); });
       cur.priority = Object.keys(order).sort(function (a, b) { return order[a] - order[b]; });
       saveIndSettings(cur);
+      S.indCustom = true;
       $("#indModal").hidden = true;
       S.gen++; stopLoaders(); startLoaders();
       markDirty();
     });
     var ir = $("#indReset"); if (ir) ir.addEventListener("click", function () {
       try { localStorage.removeItem("kronos.ind"); } catch (e) {}
+      S.indCustom = false;
       S.indSettings = loadIndSettings();
       renderIndModal();
       S.gen++; stopLoaders(); startLoaders();
@@ -1855,7 +1881,9 @@
   function boot() {
     requestAnimationFrame(frame);
     S.theme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
-    S.indSettings = loadIndSettings();
+    S.indCustom = false;
+    try { S.indCustom = !!localStorage.getItem("kronos.ind"); } catch (e) { S.indCustom = false; }
+    S.indSettings = S.indCustom ? loadIndSettings() : null;
     var tb = $("#themeBtn");
     if (tb) {
       tb.textContent = S.theme === "light" ? "DARK" : "LIGHT";
