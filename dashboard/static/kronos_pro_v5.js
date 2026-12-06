@@ -148,25 +148,48 @@
   /* ------------------------------------------------------------------ */
   /* generic candle plot                                                 */
   /* ------------------------------------------------------------------ */
+  function shortVol(v) {
+    if (!isFinite(v) || v <= 0) return "";
+    if (v >= 1e6) return (v / 1e6).toFixed(2) + "M";
+    if (v >= 1e3) return Math.round(v / 1e3) + "K";
+    return String(Math.round(v));
+  }
+
+  function dayFull(t) {
+    if (!t) return "";
+    var d = new Date(Number(t) * 1000 + 19800000);
+    var wd = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"][d.getUTCDay()];
+    var mon = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"][d.getUTCMonth()];
+    var iso = d.toISOString();
+    return wd + " " + iso.slice(8, 10) + " " + mon + " '" + iso.slice(2, 4);
+  }
+
+  /* A TradingView-shaped frame: candles on the left, a bright price ladder on
+     the right, a volume pane under the tape, and a two-row time axis that names
+     every session and its clock.  The price scale is fitted to the bars that
+     are actually on screen - a far-away level can no longer squash the tape. */
   function plot(cv, cfg) {
     var f = fit(cv), ctx = f.ctx, w = f.w, h = f.h;
     ctx.clearRect(0, 0, w, h);
     var bars = cfg.bars || [];
     if (!bars.length) return null;
 
-    /* A bright, wide price scale - the owner reads the number, not the colour. */
-    var axW = Math.max(88, Math.min(118, Math.round(w * 0.085)));
-    var padT = 10, padB = cfg.padB === undefined ? 28 : cfg.padB;
-    var volH = cfg.volume === false ? 0 : Math.max(16, h * 0.15);
-    var plotW = Math.max(20, w - axW - 6);
-    var plotH = Math.max(20, h - padT - padB - volH);
+    var axW = Math.max(100, Math.min(144, Math.round(w * 0.096)));
+    var padT = 12;
+    var timeB = cfg.padB === undefined ? 46 : Math.max(22, cfg.padB);
+    var volH = cfg.volume === false ? 0 : Math.max(18, Math.round(h * 0.15));
+    var gapV = volH ? 9 : 0;
+    var plotW = Math.max(20, w - axW - 8);
+    var plotH = Math.max(20, h - padT - timeB - volH - gapV);
     var total = bars.length;
     var count = Math.max(18, Math.min(cfg.count || 140, total));
     var end = cfg.end === null || cfg.end === undefined ? total - 1 : Math.min(total - 1, Math.max(0, cfg.end));
     var start = Math.max(0, end - count + 1);
     var step = plotW / Math.max(1, count);
+    var axisX = 6 + plotW;
     var x = function (i) { return 6 + (i - start + 0.5) * step; };
 
+    /* ---- scale from the visible candles, then the overlays on top ----- */
     var lo = Infinity, hi = -Infinity, i, b;
     for (i = start; i <= end; i++) {
       b = bars[i];
@@ -174,42 +197,77 @@
       if (isFinite(bl) && bl < lo) lo = bl;
       if (isFinite(bh) && bh > hi) hi = bh;
     }
-    var lines = cfg.lines || [];
-    for (i = 0; i < lines.length; i++) {
-      var lp = Number(lines[i].price);
-      if (isFinite(lp)) { if (lp < lo) lo = lp; if (lp > hi) hi = lp; }
-    }
+    if (!isFinite(lo) || !isFinite(hi)) return null;
+    var barsLo = lo, barsHi = hi;
+
+    var series = [];
+    var addSeries = function (points, color, width, dash) {
+      if (!points || !points.length) return;
+      var vals = [];
+      for (var k = 0; k < points.length; k++) {
+        var pt = points[k];
+        if (!pt || pt.length < 2) continue;
+        var idx = cfg.tIndex ? cfg.tIndex[pt[0]] : k;
+        var val = Number(pt[1]);
+        if (idx === undefined || idx === null || idx < start || idx > end || !isFinite(val)) continue;
+        vals.push([idx, val]);
+        if (val < lo) lo = val;
+        if (val > hi) hi = val;
+      }
+      if (vals.length) series.push({ vals: vals, color: color, width: width, dash: dash });
+    };
+    if (cfg.vwap && S.flags.vwap) addSeries(cfg.vwap, C.vwap, 1.4);
+    if (cfg.ema21 && S.flags.ema) addSeries(cfg.ema21, C.ema21, 1.1);
+    if (cfg.ema89 && S.flags.ema) addSeries(cfg.ema89, C.ema89, 1.1);
     var steps = cfg.steps || [];
-    for (i = 0; i < steps.length; i++) {
-      var spts = steps[i].points || [];
-      for (var q = 0; q < spts.length; q++) {
-        var sv = Number(spts[q] && spts[q][1]);
-        if (isFinite(sv)) { if (sv < lo) lo = sv; if (sv > hi) hi = sv; }
+    for (i = 0; i < steps.length; i++) addSeries(steps[i].points, steps[i].color, steps[i].width, steps[i].dash);
+
+    if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
+
+    /* A level that sits far outside the tape gets a tag on the axis instead of
+       stretching the y-range into an empty screen. */
+    var allLines = cfg.lines || [];
+    var band = Math.max((barsHi - barsLo) * 1.35, 1e-6);
+    var nearLines = [], farLines = [], L, lv;
+    for (i = 0; i < allLines.length; i++) {
+      L = allLines[i];
+      lv = Number(L.price);
+      if (!isFinite(lv)) continue;
+      if (lv >= barsLo - band && lv <= barsHi + band) {
+        nearLines.push(L);
+        if (lv < lo) lo = lv;
+        if (lv > hi) hi = lv;
+      } else {
+        farLines.push(L);
       }
     }
-    if (!isFinite(lo) || !isFinite(hi)) return null;
-    if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
-    var padY = (hi - lo) * 0.07;
+
+    var padY = (hi - lo) * 0.075;
     lo -= padY; hi += padY;
     var y = function (p) { return padT + plotH - ((p - lo) / (hi - lo)) * plotH; };
 
-    /* grid + axis */
-    var ticks = niceTicks(lo, hi, 5), dec = priceDecimals(hi);
-    ctx.font = "700 12.5px ui-monospace,Consolas,monospace";
+    /* ---- grid + bright price ladder ---------------------------------- */
+    var ticks = niceTicks(lo, hi, 6), dec = priceDecimals(hi);
+    ctx.fillStyle = "rgba(255,255,255,.018)";
+    ctx.fillRect(axisX + 1, 0, axW - 4, h);
+    ctx.font = "800 13px ui-monospace,Consolas,monospace";
     ctx.textAlign = "left"; ctx.textBaseline = "middle";
     for (i = 0; i < ticks.length; i++) {
       var yy = Math.round(y(ticks[i])) + 0.5;
       if (yy < padT - 1 || yy > padT + plotH + 1) continue;
       ctx.strokeStyle = C.grid;
-      ctx.beginPath(); ctx.moveTo(6, yy); ctx.lineTo(6 + plotW, yy); ctx.stroke();
-      ctx.fillStyle = C.text;
-      ctx.fillText(num(ticks[i], dec), 6 + plotW + 8, yy);
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(6, yy); ctx.lineTo(axisX, yy); ctx.stroke();
+      ctx.fillStyle = "#eef3fa";
+      ctx.fillText(num(ticks[i], dec), axisX + 10, yy);
+      ctx.fillStyle = "rgba(159,176,198,.6)";
+      ctx.fillRect(axisX + 2, yy - 1, 4, 2);
     }
-    ctx.strokeStyle = "rgba(160,180,205,.35)";
+    ctx.strokeStyle = "rgba(160,180,205,.38)";
     ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(6 + plotW + 0.5, padT); ctx.lineTo(6 + plotW + 0.5, padT + plotH); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(axisX + 0.5, 0); ctx.lineTo(axisX + 0.5, h); ctx.stroke();
 
-    /* volume profile behind candles */
+    /* ---- volume profile behind the candles --------------------------- */
     var prof = cfg.profile || [];
     if (prof.length) {
       var vmax = 0;
@@ -221,26 +279,34 @@
         var bw = vmax > 0 ? (Number(pb.total_vol) / vmax) * maxW : 0;
         ctx.fillStyle = pb.is_poc ? "rgba(245,181,68,.55)" : (pb.in_value_area ? C.profile : "rgba(132,148,169,.16)");
         var bh2 = Math.max(1, Math.min(plotH / Math.max(prof.length, 1) - 0.6, 8));
-        ctx.fillRect(6 + plotW - bw, py - bh2 / 2, bw, bh2);
+        ctx.fillRect(axisX - bw, py - bh2 / 2, bw, bh2);
       }
     }
 
-    /* volume histogram */
+    /* ---- volume pane (its own scale, TradingView style) -------------- */
     if (volH > 0) {
-      var vy0 = padT + plotH + 4, vmaxAll = 0;
+      var vy0 = padT + plotH + gapV, vh2 = Math.max(6, volH - 4), vmaxAll = 0;
       for (i = start; i <= end; i++) vmaxAll = Math.max(vmaxAll, Number(bars[i].v) || 0);
+      ctx.strokeStyle = "rgba(160,180,205,.20)";
+      ctx.beginPath(); ctx.moveTo(6, vy0 - 3.5); ctx.lineTo(axisX, vy0 - 3.5); ctx.stroke();
       for (i = start; i <= end; i++) {
         var vb = bars[i], vv = Number(vb.v) || 0;
-        var vh = vmaxAll > 0 ? (vv / vmaxAll) * (volH - 6) : 0;
-        var up = Number(vb.c) >= Number(vb.o);
-        ctx.fillStyle = up ? "rgba(18,185,129,.32)" : "rgba(244,63,94,.32)";
-        var bwid = Math.max(1, Math.min(step * 0.66, 10));
-        ctx.fillRect(x(i) - bwid / 2, vy0 + (volH - 6) - vh, bwid, vh);
+        var vh3 = vmaxAll > 0 ? (vv / vmaxAll) * vh2 : 0;
+        var vup = Number(vb.c) >= Number(vb.o);
+        ctx.fillStyle = vup ? "rgba(18,185,129,.42)" : "rgba(244,63,94,.42)";
+        var bwid = Math.max(1, Math.min(step * 0.68, 12));
+        ctx.fillRect(x(i) - bwid / 2, vy0 + vh2 - vh3, bwid, vh3);
+      }
+      if (vmaxAll > 0) {
+        ctx.font = "700 10px ui-monospace,Consolas,monospace";
+        ctx.fillStyle = "rgba(159,176,198,.9)";
+        ctx.textAlign = "left"; ctx.textBaseline = "top";
+        ctx.fillText(shortVol(vmaxAll), axisX + 10, vy0 + 1);
       }
     }
 
-    /* candles */
-    var bodyW = Math.max(1.2, Math.min(step * 0.68, 15));
+    /* ---- candles ------------------------------------------------------ */
+    var bodyW = Math.max(1.2, Math.min(step * 0.7, 16));
     for (i = start; i <= end; i++) {
       b = bars[i];
       var o = Number(b.o), cq = Number(b.c), hh2 = Number(b.h), ll = Number(b.l);
@@ -253,86 +319,93 @@
       ctx.stroke();
       var y1 = y(Math.max(o, cq)), y2 = y(Math.min(o, cq));
       ctx.fillStyle = col;
-      var bhh = Math.max(1, y2 - y1);
-      ctx.fillRect(cx - bodyW / 2, y1, bodyW, bhh);
+      ctx.fillRect(cx - bodyW / 2, y1, bodyW, Math.max(1, y2 - y1));
     }
 
-    /* time axis: HH:MM always, date whenever the session changes */
+    /* ---- time axis: session separators, clock, full date -------------- */
+    var baseY = padT + plotH + (volH ? gapV + volH : 0) + 5;
+    var per = Math.max(1, Math.round(plotW / 96));
+    var lastKey = null, dayRow = [];
     ctx.textAlign = "center"; ctx.textBaseline = "top";
-    var per = Math.max(1, Math.round(plotW / 100));
-    var lastDay = null;
-    for (i = start; i <= end; i += per) {
-      var stamp = Number(bars[i].t) || 0;
-      var dayKey = istDay(stamp);
-      var newDay = lastDay === null || dayKey !== lastDay;
-      lastDay = dayKey;
-      ctx.font = "700 11.5px ui-monospace,Consolas,monospace";
-      ctx.fillStyle = "#c3d1e2";
-      ctx.fillText(hhmm(stamp), x(i), padT + plotH + volH + 3);
-      if (newDay) {
-        ctx.font = "600 9.5px ui-monospace,Consolas,monospace";
-        ctx.fillStyle = "rgba(159,176,198,.8)";
-        ctx.fillText(dayLabel(stamp), x(i), padT + plotH + volH + 17);
-      }
-    }
-
-    /* polyline overlays (arrays of [t, value]) */
-    function line(points, color, width, dash) {
-      if (!points || !points.length) return;
-      var mapT = cfg.tIndex || null;
-      ctx.strokeStyle = color; ctx.lineWidth = width || 1.3;
-      ctx.setLineDash(dash && dash.length ? dash : []);
-      ctx.beginPath();
-      var started = false;
-      for (var k = 0; k < points.length; k++) {
-        var pt = points[k];
-        if (!pt || pt.length < 2) continue;
-        var idx = mapT ? mapT[pt[0]] : k;
-        if (idx === undefined || idx === null || idx < start || idx > end) { started = false; continue; }
-        var val = Number(pt[1]);
-        if (!isFinite(val)) continue;
-        var px = x(idx), py2 = y(val);
-        if (!started) { ctx.moveTo(px, py2); started = true; } else ctx.lineTo(px, py2);
-      }
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-    if (cfg.vwap && S.flags.vwap) line(cfg.vwap, C.vwap, 1.4);
-    if (cfg.ema21 && S.flags.ema) line(cfg.ema21, C.ema21, 1.1);
-    if (cfg.ema89 && S.flags.ema) line(cfg.ema89, C.ema89, 1.1);
-    for (i = 0; i < steps.length; i++) {
-      line(steps[i].points, steps[i].color, steps[i].width, steps[i].dash);
-    }
-
-    /* horizontal levels */
-    if (lines.length) {
-      ctx.font = "700 10.5px ui-monospace,Consolas,monospace";
-      ctx.textAlign = "right"; ctx.textBaseline = "middle";
-      for (i = 0; i < lines.length; i++) {
-        var L = lines[i], lv = Number(L.price);
-        if (!isFinite(lv)) continue;
-        var ly = y(lv);
-        if (ly < padT || ly > padT + plotH) continue;
+    for (i = start; i <= end; i++) {
+      var sT = Number(bars[i].t) || 0, dK = istDay(sT);
+      var newDay = lastKey === null || dK !== lastKey;
+      lastKey = dK;
+      if (!newDay) continue;
+      dayRow.push(i);
+      if (i > start) {
         ctx.save();
-        ctx.strokeStyle = L.color || "#8b98ab";
-        ctx.setLineDash(L.dash && L.dash.length ? L.dash : [3, 3]);
-        ctx.lineWidth = L.width || 1;
-        ctx.beginPath(); ctx.moveTo(6, ly); ctx.lineTo(6 + plotW, ly); ctx.stroke();
-        ctx.restore();
-        if (L.label) {
-          var label = L.label + " " + num(lv, 2);
-          var tw = ctx.measureText(label).width;
-          ctx.textAlign = "left";
-          ctx.fillStyle = "rgba(6,10,15,.82)";
-          ctx.fillRect(9, ly - 7, tw + 8, 14);
-          ctx.fillStyle = L.color || "#9fb0c6";
-          ctx.fillText(label, 13, ly);
-          ctx.textAlign = "right";
-        }
+        ctx.strokeStyle = "rgba(160,180,205,.16)";
+        ctx.setLineDash([3, 5]); ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x(i) - step / 2, padT); ctx.lineTo(x(i) - step / 2, baseY + 22);
+        ctx.stroke(); ctx.restore();
       }
     }
+    /* date row under the clock row: own spacing, never nudged */
+    var lastDate = -1e8, dateSpans = [];
+    for (i = 0; i < dayRow.length; i++) {
+      var dT = Number(bars[dayRow[i]].t) || 0;
+      var full = dayFull(dT);
+      ctx.font = "700 9.5px ui-monospace,Consolas,monospace";
+      var dw = ctx.measureText(full).width;
+      var dx = Math.min(Math.max(x(dayRow[i]), 8 + dw / 2), axisX - dw / 2 - 4);
+      if (dx - dw / 2 < lastDate + 10) continue;
+      ctx.fillStyle = "#8496ab";
+      ctx.fillText(full, dx, baseY + 16);
+      lastDate = dx + dw / 2;
+      dateSpans.push([dx - dw / 2 - 4, dx + dw / 2 + 4]);
+    }
+    /* clock row: day opens in white, rest muted; skip instead of shifting */
+    var lastRight = -1e8, dPtr = 0;
+    for (i = start; i <= end; i++) {
+      var isOpen = dPtr < dayRow.length && dayRow[dPtr] === i;
+      if (isOpen) dPtr++;
+      if (!isOpen && (i - start) % per !== 0) continue;
+      var cT = Number(bars[i].t) || 0;
+      var hh = hhmm(cT);
+      ctx.font = isOpen ? "800 12px ui-monospace,Consolas,monospace" : "700 11.5px ui-monospace,Consolas,monospace";
+      var tw = ctx.measureText(hh).width;
+      var lx = Math.max(x(i), tw / 2 + 6);
+      var hitDate = false;
+      for (var dij = 0; dij < dateSpans.length; dij++) {
+        if (lx + tw / 2 > dateSpans[dij][0] && lx - tw / 2 < dateSpans[dij][1]) { hitDate = true; break; }
+      }
+      if (hitDate && !isOpen) continue;
+      if (lx - tw / 2 < lastRight + 14) continue;
+      if (lx + tw / 2 > axisX - 4) continue;
+      ctx.fillStyle = isOpen ? "#eef3fa" : "#9fb0c6";
+      ctx.fillText(hh, lx, baseY);
+      lastRight = lx + tw / 2;
+    }
 
-    /* trade markers: a real entry/exit print on the tape */
+    /* ---- overlays ----------------------------------------------------- */
+    for (i = 0; i < series.length; i++) {
+      var sr = series[i];
+      ctx.strokeStyle = sr.color; ctx.lineWidth = sr.width || 1.3;
+      ctx.setLineDash(sr.dash && sr.dash.length ? sr.dash : []);
+      ctx.beginPath();
+      for (var k = 0; k < sr.vals.length; k++) {
+        var px = x(sr.vals[k][0]), pyy = y(sr.vals[k][1]);
+        if (k === 0) ctx.moveTo(px, pyy); else ctx.lineTo(px, pyy);
+      }
+      ctx.stroke(); ctx.setLineDash([]);
+    }
+
+    /* ---- in-range levels: dashed line, tag on the axis ---------------- */
+    for (i = 0; i < nearLines.length; i++) {
+      L = nearLines[i]; lv = Number(L.price);
+      var ly = y(lv);
+      if (ly < padT || ly > padT + plotH) continue;
+      ctx.save();
+      ctx.strokeStyle = L.color || "#8b98ab";
+      ctx.setLineDash(L.dash && L.dash.length ? L.dash : [3, 3]);
+      ctx.lineWidth = L.width || 1;
+      ctx.beginPath(); ctx.moveTo(6, ly); ctx.lineTo(axisX, ly); ctx.stroke();
+      ctx.restore();
+    }
+
+    /* ---- trade markers ------------------------------------------------ */
     var marks = cfg.markers || [];
     for (i = 0; i < marks.length; i++) {
       var M = marks[i];
@@ -362,11 +435,11 @@
       ctx.restore();
     }
 
-    /* forecast: cone + hollow candles */
+    /* ---- forecast cone + hollow candles ------------------------------- */
     var fcEnd = end;
     if (S.flags.forecast && cfg.forecast && cfg.forecast.candles && cfg.forecast.candles.length) {
       var fcs = cfg.forecast.candles;
-      var fw = Math.max(1.2, Math.min(step * 0.68, 15));
+      var fw = Math.max(1.2, Math.min(step * 0.7, 15));
       var fx = 6 + plotW + step * 0.9;
       for (i = 0; i < fcs.length; i++) {
         var fb = fcs[i], fxx = fx + i * step;
@@ -379,43 +452,96 @@
       fcEnd = end + fcs.length;
     }
 
-    /* last price */
+    /* ---- last price: line + solid tag --------------------------------- */
     var lastBar = bars[end];
     var lastP = Number(lastBar.c);
+    var lastUp = Number(lastBar.c) >= Number(lastBar.o);
     if (isFinite(lastP)) {
       var lpy = y(lastP);
-      var upLast = Number(lastBar.c) >= Number(lastBar.o);
-      ctx.strokeStyle = upLast ? C.up2 : C.down2;
+      ctx.strokeStyle = lastUp ? C.up2 : C.down2;
       ctx.setLineDash([2, 3]); ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(6, lpy); ctx.lineTo(6 + plotW + 4, lpy); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(6, lpy); ctx.lineTo(axisX + 1, lpy); ctx.stroke();
       ctx.setLineDash([]);
-      var badge = num(lastP, 2);
-      ctx.font = "800 12.5px ui-monospace,Consolas,monospace";
-      var bw2 = Math.max(66, ctx.measureText(badge).width + 14);
-      ctx.fillStyle = upLast ? C.up : C.down;
-      ctx.fillRect(6 + plotW + 3, lpy - 9, Math.min(bw2, axW - 4), 18);
-      ctx.fillStyle = "#04121a"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
-      ctx.fillText(badge, 6 + plotW + 9, lpy);
     }
 
-    /* crosshair */
-    if (cfg.hover && cfg.hover.x > 6 && cfg.hover.x < 6 + plotW) {
-      var hi2 = Math.round((cfg.hover.x - 6) / step) + start;
-      if (hi2 >= start && hi2 <= end) {
-        var hx = x(hi2);
-        ctx.strokeStyle = "rgba(233,239,248,.28)";
+    /* ---- axis tags: last price + every level, de-overlapped ----------- */
+    var tags = [];
+    if (isFinite(lastP)) {
+      tags.push({ y: y(lastP), text: num(lastP, 2), solid: lastUp ? C.up : C.down, fg: "#04121a", bold: true });
+    }
+    for (i = 0; i < farLines.length; i++) {
+      L = farLines[i]; lv = Number(L.price);
+      tags.push({ y: y(lv), text: (L.label || "") + " " + num(lv, 2), solid: null, fg: L.color || "#9fb0c6" });
+    }
+    for (i = 0; i < nearLines.length; i++) {
+      L = nearLines[i]; lv = Number(L.price);
+      if (!L.label) continue;
+      tags.push({ y: y(lv), text: L.label + " " + num(lv, 2), solid: null, fg: L.color || "#9fb0c6" });
+    }
+    tags.sort(function (a, b2) { return a.y - b2.y; });
+    var topLim = padT + 8, botLim = padT + plotH - 8;
+    for (i = 0; i < tags.length; i++) {
+      var ty = Math.max(topLim, Math.min(botLim, tags[i].y));
+      if (i > 0 && ty < tags[i - 1].y + 17) ty = tags[i - 1].y + 17;
+      tags[i].dy = ty;
+    }
+    for (i = tags.length - 1; i >= 0; i--) {
+      if (tags[i].dy > botLim) tags[i].dy = botLim;
+      if (i < tags.length - 1 && tags[i].dy > tags[i + 1].dy - 17) tags[i].dy = tags[i + 1].dy - 17;
+      if (tags[i].dy < topLim) tags[i].dy = topLim;
+    }
+    ctx.save();
+    ctx.beginPath(); ctx.rect(axisX + 1, 0, axW, h); ctx.clip();
+    for (i = 0; i < tags.length; i++) {
+      var T = tags[i];
+      ctx.fillStyle = T.solid || "rgba(9,15,23,.94)";
+      ctx.fillRect(axisX + 3, T.dy - 8, axW - 9, 16);
+      ctx.fillStyle = T.fg;
+      ctx.font = (T.bold ? "800 12.5px " : "700 10.5px ") + "ui-monospace,Consolas,monospace";
+      ctx.textAlign = "left"; ctx.textBaseline = "middle";
+      ctx.fillText(T.text, axisX + 8, T.dy);
+    }
+    ctx.restore();
+
+    /* ---- crosshair with axis read-outs -------------------------------- */
+    var hover = cfg.hover;
+    if (hover && hover.x > 6 && hover.x < axisX) {
+      var hvIdx = Math.floor((hover.x - 6) / step) + start;
+      if (hvIdx >= start && hvIdx <= end) {
+        var hx = x(hvIdx);
+        ctx.save();
+        ctx.strokeStyle = "rgba(233,239,248,.34)";
         ctx.setLineDash([2, 3]); ctx.lineWidth = 1;
         ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, padT + plotH); ctx.stroke();
-        if (cfg.hover.y > padT && cfg.hover.y < padT + plotH) {
-          ctx.beginPath(); ctx.moveTo(6, cfg.hover.y); ctx.lineTo(6 + plotW, cfg.hover.y); ctx.stroke();
+        if (hover.y > padT && hover.y < padT + plotH) {
+          ctx.beginPath(); ctx.moveTo(6, hover.y); ctx.lineTo(axisX, hover.y); ctx.stroke();
         }
         ctx.setLineDash([]);
+        var hvPrice = lo + (padT + plotH - hover.y) / plotH * (hi - lo);
+        if (hover.y > padT && hover.y < padT + plotH) {
+          ctx.fillStyle = "rgba(9,15,23,.96)";
+          ctx.fillRect(axisX + 3, hover.y - 8, axW - 9, 16);
+          ctx.fillStyle = "#eef3fa";
+          ctx.font = "700 11px ui-monospace,Consolas,monospace";
+          ctx.textAlign = "left"; ctx.textBaseline = "middle";
+          ctx.fillText(num(hvPrice, dec), axisX + 8, hover.y);
+        }
+        var htTxt = dayFull(bars[hvIdx].t) + "  " + hhmm(bars[hvIdx].t);
+        ctx.font = "700 11px ui-monospace,Consolas,monospace";
+        var htw = ctx.measureText(htTxt).width + 14;
+        var htx = Math.max(6, Math.min(hx - htw / 2, axisX - htw));
+        ctx.fillStyle = "rgba(9,15,23,.96)";
+        ctx.fillRect(htx, baseY - 3, htw, 30);
+        ctx.fillStyle = "#eef3fa";
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText(htTxt, htx + htw / 2, baseY + 6);
+        ctx.restore();
       }
     }
 
     return {
       start: start, end: end, count: count, step: step, plotW: plotW, plotH: plotH,
-      padT: padT, x: x, y: y, lo: lo, hi: hi, total: total, fcEnd: fcEnd
+      padT: padT, x: x, y: y, lo: lo, hi: hi, total: total, fcEnd: fcEnd, axisX: axisX
     };
   }
 
@@ -645,7 +771,7 @@
       vwap: p.vwap,
       lines: lines,
       hover: S.hoverOpt,
-      padB: 14,
+      padB: 40,
       volume: true
     });
     html("optLegend",
