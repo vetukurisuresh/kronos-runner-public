@@ -74,7 +74,7 @@ b,strong{font-weight:650}
   border:1px solid var(--line);border-radius:9px;background:#080d14;padding:4px 10px;
   min-width:0;line-height:1.15;
 }
-.hstat small{display:block;font-size:11.5px;letter-spacing:.06em;color:var(--dim);font-weight:750;white-space:nowrap}
+.hstat small{display:block;font-size:12px;letter-spacing:.02em;color:var(--dim);font-weight:750;white-space:nowrap}
 .hstat b{display:block;font-family:var(--mono);font-size:18px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #hNet{font-size:20px}
 .ready{
@@ -92,8 +92,8 @@ b,strong{font-weight:650}
 .hbtns{display:flex;gap:5px;flex:0 0 auto}
 .tbtn{
   appearance:none;border:1px solid var(--line2);background:#0a1119;color:var(--muted);cursor:pointer;
-  height:28px;min-width:28px;padding:0 9px;border-radius:7px;font:inherit;font-size:11.5px;
-  font-weight:700;letter-spacing:.03em;white-space:nowrap;
+  height:28px;min-width:28px;padding:0 9px;border-radius:7px;font:inherit;font-size:12px;
+  font-weight:700;letter-spacing:.02em;white-space:nowrap;
 }
 .tbtn:hover{color:var(--text);border-color:var(--line3)}
 .tbtn[aria-pressed="true"]{color:#8bf8cd;border-color:rgba(18,185,129,.34);background:rgba(18,185,129,.09)}
@@ -196,8 +196,8 @@ h3 i.cy{background:var(--cy);box-shadow:0 0 8px var(--cy)}
 h3 i.up{background:var(--up2);box-shadow:0 0 8px var(--up2)}
 .card .body{padding:14px;display:flex;flex-direction:column;gap:12px}
 .pill{
-  display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:6px;
-  font-size:10.5px;font-weight:800;letter-spacing:.09em;border:1px solid var(--line2);
+  display:inline-flex;align-items:center;gap:5px;height:23px;padding:0 8px;border-radius:6px;
+  font-size:12px;font-weight:800;letter-spacing:.04em;border:1px solid var(--line2);
   background:#0d141d;color:var(--muted);white-space:nowrap
 }
 .pill.g{color:#8bf8cd;border-color:rgba(18,185,129,.3);background:rgba(18,185,129,.08)}
@@ -444,9 +444,11 @@ html[data-theme="light"] .optwin>header{background:linear-gradient(180deg,#f1f6f
 @media (max-width:1380px){
   .clock{display:none}
   #readyTxt{display:none}
-  .hbtns .tbtn{padding:0 7px;font-size:11px}
-  .syms button{padding:6px 8px;font-size:11.5px}
-  .tabs button{padding:5px 7px;font-size:11.5px}
+  .hbtns .tbtn{padding:0 6px;font-size:12px}
+  .syms button{padding:6px 7px;font-size:12px}
+  .tabs button{padding:5px 6px;font-size:12px}
+  .hstat{padding:4px 7px}
+  .brand{display:none}
 }
 @media (max-width:1180px){
   .workzone{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(360px,1fr) auto;overflow-y:auto}
