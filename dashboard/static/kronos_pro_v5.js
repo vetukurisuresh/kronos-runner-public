@@ -752,11 +752,20 @@
   function forecastCandles() {
     var f = (S.tv && S.tv.cone) || S.forecast || {};
     var list = f.forecast_12_candles || [];
+    /* The persisted cone emits {time, open, high, low, close}; a NEURAL pass
+       emits the same dict shape, and older caches may hold [t,o,h,l,c]. */
     return list.map(function (c) {
-      return Array.isArray(c)
-        ? { o: Number(c[1]), h: Number(c[2]), l: Number(c[3]), c: Number(c[4]) }
-        : { o: Number(c.o), h: Number(c.h), l: Number(c.l), c: Number(c.c) };
-    }).filter(function (c) { return isFinite(c.o) && isFinite(c.c); }).slice(0, 12);
+      if (Array.isArray(c)) {
+        return { o: Number(c[1]), h: Number(c[2]), l: Number(c[3]), c: Number(c[4]) };
+      }
+      var o = c.o !== undefined ? c.o : c.open;
+      var h = c.h !== undefined ? c.h : c.high;
+      var l = c.l !== undefined ? c.l : c.low;
+      var cl = c.c !== undefined ? c.c : c.close;
+      return { o: Number(o), h: Number(h), l: Number(l), c: Number(cl) };
+    }).filter(function (c) {
+      return isFinite(c.o) && isFinite(c.c) && isFinite(c.h) && isFinite(c.l);
+    }).slice(0, 12);
   }
 
   function paintIndicators() {
